@@ -483,15 +483,87 @@ static struct fuse* get_fuse(fuse_req_t req) {
     return reinterpret_cast<struct fuse*>(fuse_req_userdata(req));
 }
 
+static bool is_default_ignorable_codepoint(uint32_t cp) {
+    return cp == 0x00AD || cp == 0x034F || cp == 0x061C ||
+           (cp >= 0x115F && cp <= 0x1160) || (cp >= 0x17B4 && cp <= 0x17B5) ||
+           (cp >= 0x180B && cp <= 0x180F) || (cp >= 0x200B && cp <= 0x200F) ||
+           (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2060 && cp <= 0x206F) ||
+           cp == 0x3164 || (cp >= 0xFE00 && cp <= 0xFE0F) || cp == 0xFEFF ||
+           cp == 0xFFA0 || (cp >= 0xFFF0 && cp <= 0xFFF8) ||
+           (cp >= 0x1BCA0 && cp <= 0x1BCA3) || (cp >= 0x1D173 && cp <= 0x1D17A) ||
+           (cp >= 0xE0000 && cp <= 0xE0FFF);
+}
+
+static string strip_default_ignorable_codepoints(const string& path) {
+    bool has_non_ascii = false;
+    for (unsigned char c : path) {
+        if ((c & 0x80) != 0) {
+            has_non_ascii = true;
+            break;
+        }
+    }
+    if (!has_non_ascii) {
+        return path;
+    }
+
+    string out;
+    out.reserve(path.size());
+    const size_t n = path.size();
+    size_t i = 0;
+    while (i < n) {
+        unsigned char c = static_cast<unsigned char>(path[i]);
+        if (c < 0x80) {
+            out.push_back(static_cast<char>(c));
+            i++;
+            continue;
+        }
+        uint32_t cp = 0;
+        size_t seq_len = 0;
+        if ((c & 0xE0) == 0xC0 && i + 1 < n &&
+            (static_cast<unsigned char>(path[i + 1]) & 0xC0) == 0x80) {
+            cp = ((c & 0x1F) << 6) | (static_cast<unsigned char>(path[i + 1]) & 0x3F);
+            seq_len = (cp >= 0x80) ? 2 : 0;
+        } else if ((c & 0xF0) == 0xE0 && i + 2 < n &&
+                   (static_cast<unsigned char>(path[i + 1]) & 0xC0) == 0x80 &&
+                   (static_cast<unsigned char>(path[i + 2]) & 0xC0) == 0x80) {
+            cp = ((c & 0x0F) << 12) |
+                 ((static_cast<unsigned char>(path[i + 1]) & 0x3F) << 6) |
+                 (static_cast<unsigned char>(path[i + 2]) & 0x3F);
+            seq_len = (cp >= 0x800) ? 3 : 0;
+        } else if ((c & 0xF8) == 0xF0 && i + 3 < n &&
+                   (static_cast<unsigned char>(path[i + 1]) & 0xC0) == 0x80 &&
+                   (static_cast<unsigned char>(path[i + 2]) & 0xC0) == 0x80 &&
+                   (static_cast<unsigned char>(path[i + 3]) & 0xC0) == 0x80) {
+            cp = ((c & 0x07) << 18) |
+                 ((static_cast<unsigned char>(path[i + 1]) & 0x3F) << 12) |
+                 ((static_cast<unsigned char>(path[i + 2]) & 0x3F) << 6) |
+                 (static_cast<unsigned char>(path[i + 3]) & 0x3F);
+            seq_len = (cp >= 0x10000 && cp <= 0x10FFFF) ? 4 : 0;
+        }
+        if (seq_len == 0) {
+            out.push_back(static_cast<char>(c));
+            i++;
+            continue;
+        }
+        if (!is_default_ignorable_codepoint(cp)) {
+            out.append(path, i, seq_len);
+        }
+        i += seq_len;
+    }
+    return out;
+}
+
 static bool is_package_owned_path(const string& path, const string& fuse_path) {
-    if (path.rfind(fuse_path, 0) != 0) {
+    const string norm_path = strip_default_ignorable_codepoints(path);
+    if (norm_path.rfind(fuse_path, 0) != 0) {
         return false;
     }
-    return std::regex_match(path, PATTERN_OWNED_PATH);
+    return std::regex_match(norm_path, PATTERN_OWNED_PATH);
 }
 
 static bool is_bpf_backing_path(const string& path) {
-    return std::regex_match(path, PATTERN_BPF_BACKING_PATH);
+    const string norm_path = strip_default_ignorable_codepoints(path);
+    return std::regex_match(norm_path, PATTERN_BPF_BACKING_PATH);
 }
 
 // See fuse_lowlevel.h fuse_lowlevel_notify_inval_entry for how to call this safetly without
@@ -713,7 +785,9 @@ static node* make_node_entry(fuse_req_t req, node* parent, const string& name,
     // directories.
     if (!fuse->bpf || !is_bpf_backing_path(parent_path)) {
         e->entry_timeout = get_entry_timeout(path, should_invalidate, fuse);
-        e->attr_timeout = fuse->ShouldNotCache(path) ? 0 : std::numeric_limits<double>::max();
+        e->attr_timeout = (is_package_owned_path(path, fuse->path) || fuse->ShouldNotCache(path))
+                                  ? 0
+                                  : std::numeric_limits<double>::max();
     }
     return node;
 }
@@ -849,29 +923,31 @@ static bool is_app_accessible_path(struct fuse* fuse, const string& path, uid_t 
         return true;
     }
 
-    if (path == PRIMARY_VOLUME_PREFIX) {
+    const string norm_path = strip_default_ignorable_codepoints(path);
+    if (norm_path == PRIMARY_VOLUME_PREFIX) {
         // Apps should never refer to /storage/emulated - they should be using the user-spcific
         // subdirs, eg /storage/emulated/0
         return false;
     }
 
     std::smatch match;
-    if (std::regex_match(path, match, PATTERN_OWNED_PATH)) {
+    if (std::regex_match(norm_path, match, PATTERN_OWNED_PATH)) {
         const std::string& pkg = match[1];
         // .nomedia is not a valid package. .nomedia always exists in /Android/data directory,
         // and it's not an external file/directory of any package
         if (pkg == ".nomedia") {
             return true;
         }
-        if (!fuse->bpf && android::base::StartsWith(path, PRIMARY_VOLUME_PREFIX)) {
+        if (!fuse->bpf && android::base::StartsWith(norm_path, PRIMARY_VOLUME_PREFIX)) {
             // Emulated storage bind-mounts app-private data directories, and so these
             // should not be accessible through FUSE anyway.
-            LOG(WARNING) << "Rejected access to app-private dir on FUSE: " << path
+            LOG(WARNING) << "Rejected access to app-private dir on FUSE: " << norm_path
                          << " from uid: " << uid;
             return false;
         }
-        if (!mp->isUidAllowedAccessToDataOrObbPath(uid, path)) {
-            PLOG(WARNING) << "Invalid other package file access from " << uid << "(: " << path;
+        if (!mp->isUidAllowedAccessToDataOrObbPath(uid, norm_path)) {
+            PLOG(WARNING) << "Invalid other package file access from " << uid
+                          << "(: " << norm_path;
             return false;
         }
     }
@@ -966,6 +1042,12 @@ static node* do_lookup(fuse_req_t req, fuse_ino_t parent, const char* name,
     const string child_path = parent_path + "/" + name;
     logger.setVolumeFromPath(child_path);
     logger.setCallingPackageUid(req->ctx.uid);
+
+    if (validate_access && !is_app_accessible_path(fuse, child_path, req->ctx.uid)) {
+        *error_code = ENOENT;
+        logger.setLogMetric(false);
+        return nullptr;
+    }
 
     if (validate_access && !is_user_accessible_path(req, fuse, child_path)) {
         *error_code = EACCES;
