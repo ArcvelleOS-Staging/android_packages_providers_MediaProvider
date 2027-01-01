@@ -3318,6 +3318,7 @@ public class MediaProvider extends ContentProvider {
      */
     @Keep
     public String[] getFilesInDirectoryForFuse(String path, int uid) {
+        path = FileUtils.normalizeAndFilterDefaultIgnorableCodepoints(path);
         final LocalCallingIdentity token =
                 clearLocalCallingIdentity(getCachedCallingIdentityForFuse(uid));
         PulledMetrics.logFileAccessViaFuse(getCallingUidOrSelf(), path);
@@ -12707,6 +12708,7 @@ public class MediaProvider extends ContentProvider {
                 "accessType");
 
         final boolean forRead = accessType == DIRECTORY_ACCESS_FOR_READ;
+        path = FileUtils.normalizeAndFilterDefaultIgnorableCodepoints(path);
         final LocalCallingIdentity token =
                 clearLocalCallingIdentity(getCachedCallingIdentityForFuse(uid));
         PulledMetrics.logFileAccessViaFuse(getCallingUidOrSelf(), path);

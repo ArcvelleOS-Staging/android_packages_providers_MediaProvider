@@ -1236,6 +1236,7 @@ public class FileUtils {
 
     public static @Nullable String extractPathOwnerPackageName(@Nullable String path) {
         if (path == null) return null;
+        path = normalizeAndFilterDefaultIgnorableCodepoints(path);
         final Matcher m = PATTERN_OWNED_PATH.matcher(path);
         if (m.matches()) {
             return m.group(1);
@@ -1245,6 +1246,7 @@ public class FileUtils {
 
     public static @Nullable String extractOwnerPackageNameFromRelativePath(@Nullable String path) {
         if (path == null) return null;
+        path = normalizeAndFilterDefaultIgnorableCodepoints(path);
         final Matcher m = PATTERN_OWNED_RELATIVE_PATH.matcher(path);
         if (m.matches()) {
             return m.group(1);
@@ -1278,6 +1280,7 @@ public class FileUtils {
      */
     public static boolean isDataOrObbPath(@Nullable String path) {
         if (path == null) return false;
+        path = normalizeAndFilterDefaultIgnorableCodepoints(path);
         final Matcher m = PATTERN_DATA_OR_OBB_PATH.matcher(path);
         return m.matches();
     }
@@ -1287,6 +1290,7 @@ public class FileUtils {
      */
     public static boolean isDataOrObbRelativePath(@Nullable String path) {
         if (path == null) return false;
+        path = normalizeAndFilterDefaultIgnorableCodepoints(path);
         final Matcher m = PATTERN_DATA_OR_OBB_RELATIVE_PATH.matcher(path);
         return m.matches();
     }
@@ -1296,6 +1300,7 @@ public class FileUtils {
      */
     public static boolean isObbOrChildRelativePath(@Nullable String path) {
         if (path == null) return false;
+        path = normalizeAndFilterDefaultIgnorableCodepoints(path);
         final Matcher m = PATTERN_OBB_OR_CHILD_RELATIVE_PATH.matcher(path);
         return m.matches();
     }
